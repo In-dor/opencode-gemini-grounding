@@ -34,7 +34,7 @@
 
 ## ✨ 核心特性
 
-- **🚀 原生适配 OpenCode V2 核心体系**：深度对接 V2 `id` + `setup(ctx)` 架构，同时覆盖 `ctx.integration`、`ctx.tool`、`ctx.websearch`、`ctx.provider`、`ctx.storage` 与 `context.progress`。
+- **🚀 原生适配 OpenCode V2 核心体系**：深度对接 V2 `id` + `setup(ctx)` 架构，同时覆盖 `ctx.integration`、`ctx.tool`、`ctx.websearch`、`ctx.model`、`ctx.provider`、`ctx.storage` 与 `context.progress`。
 - **🖥️ OpenChamber 图形设置面板无缝接入（`ctx.integration`）**：自动在 OpenChamber 的「设置 → 网页搜索 → Google Gemini Grounding」中注册完整表单（API 密钥 + 可选 BaseURL + 可选首选模型），并声明环境变量状态检测。
 - **🌐 双入口分流机制（WebSearch + Custom Tool）**：
   - **全局系统搜索引擎（`ctx.websearch`）**：注册为 OpenCode V2 原生 `websearch` 提供商，且仅在未指定默认源时自动设为默认，不强行覆盖用户已在 UI 中选定的其他搜索源或关闭状态；
@@ -46,8 +46,8 @@
 - **🌊 SSE 流式保活聚合（`:streamGenerateContent?alt=sse`）**：默认开启流式响应聚合，将首字节等待（TTFB）缩短约 38.5% 并持续推帧保活，防止深度多轮检索时遭遇 Cloudflare（524）或反代网关空闲断连（支持 `streaming: false` 回退普通 JSON）。
 - **🔔 实时动态进度条（`context.progress`）**：在 TUI 终端与 Web 界面中动态显示“正在检索 Google...”、“正在接收流式结果...”、“已命中本地缓存”、“正在降级至下一模型...”等实时状态。
 - **🗄️ 全面兼容 OpenCode V2.2.6+ `opencode.db` 与 `{file:...}`**：内置只读 SQLite 读取（WAL 感知缓存），自动识别 `~/.local/share/opencode/opencode.db` `credential` 表中的密钥/OAuth 凭据与表单 `metadata`，支持项目级 `opencode.json(c)` / `.opencode/opencode.json(c)`、传统 `auth.json` 以及 `{env:VAR}` / `{file:path/to/secret}` 占位符解析。
-- **⚡ 分层超时调度与防饿死容灾降级链**：默认采用 **`gemini-4-hydrogen` → `gemini-4-neon` → `gemini-3.8-flash` → `gemini-3.5-flash-lite`** 黄金梯队，单模型超时默认 **180 秒**（3 分钟），总超时 **360 秒**（6 分钟），降级位 Flash/Lite 自动封顶 **60 秒** 并预留 **45 秒** 高速兜底窗口，确保重量级模型绝不饿死后续极速兜底模型；内置同 URL 来源去重、高频引用优先精选与全链路失败原因聚合诊断。
-- **🧠 原生深度思考与降级能力钳位**：默认不注入 `thinkingConfig`（保留 Gemini 4 服务端原生思考深度），支持通过 `thinkingLevel` / `OPENCODE_GOOGLE_THINKING_LEVEL` 按需调节（`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`）并按模型能力自动钳位（如回退至 Flash 时自动将 `XHIGH` 钳位为 `HIGH`）；自动剥离 `google/` 前缀与 `#variant` 后缀。
+- **⚡ 分层超时调度与防饿死容灾降级链**：默认采用 **`gemini-4-hydrogen` → `gemini-4-neon` → `gemini-3.5-flash-lite` → `gemini-3-flash-preview` → `gemini-2.5-flash`** 黄金梯队，单模型超时默认 **180 秒**（3 分钟），总超时 **360 秒**（6 分钟），降级位 Flash/Lite 自动封顶 **60 秒** 并预留 **45 秒** 高速兜底窗口，确保重量级模型绝不饿死后续极速兜底模型；内置同 URL 来源去重、高频引用优先精选与全链路失败原因聚合诊断。
+- **🧠 原生深度思考、降级能力钳位与 OpenCode 2.4.4+ 思考档位兼容**：默认不注入 `thinkingConfig`（保留 Gemini 4 服务端原生思考深度），支持通过 `thinkingLevel` / `OPENCODE_GOOGLE_THINKING_LEVEL` 按需调节（`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`）并按模型能力自动钳位（如回退至 Flash 时自动将 `XHIGH` 钳位为 `HIGH`）；自动剥离 `google/` 前缀与 `#variant` 后缀；内置幂等 `ctx.model.transform` 钩子，当 OpenCode 2.4.4+ 显式配置 `providers.google.package = "@opencode/ai/providers/google"` 时，自动将标准对话模型按 `/interactions` 预生成的顶层 `thinkingLevel` 变体转换为 `thinkingConfig: { includeThoughts: true, thinkingLevel }`。
 - **🔐 智能认证头分流与自定义网关**：在 Google 官方 `*.googleapis.com` 端点仅发送 `x-goog-api-key`（彻底避免双头冲突导致 `AQ.` 密钥或官方网关报错），OAuth 仅发送 `Authorization: Bearer`，第三方反代网关（OneAPI、NewAPI 等）默认发送双头，并支持 `authMode` 与自定义 `headers`。
 
 ---
@@ -62,7 +62,7 @@
          ┌───────────────┴───────────────┐
          ▼                               ▼
     【日常提问】                   【高级/特殊提问】
- “今天北京天气怎么样”           “用 gemini-3.8-flash 帮我查”
+ “今天北京天气怎么样”           “用 gemini-3.5-flash-lite 帮我查”
  “9070xt 评测怎么样”            “在 Code Mode 批量查3个竞品”
          │                               │
          ▼                               ▼
@@ -114,8 +114,8 @@
         "fallbackModels": [                     // 可选：自定义容灾降级链
           "gemini-4-hydrogen",
           "gemini-4-neon",
-          "gemini-3.8-flash",
-          "gemini-3.5-flash-lite"
+          "gemini-3.5-flash-lite",
+          "gemini-3-flash-preview"
         ],
         "cacheTtlMs": 600000,                   // 本地持久化缓存时间（毫秒，默认 10 分钟，设为 0 禁用）
         "requestTimeoutMs": 180000,             // 单模型超时（默认 180 秒；降级位 Flash 自动封顶 60 秒）
@@ -137,7 +137,7 @@
 
 1. **「设置 → 网页搜索 → Google Gemini Grounding」**：
    - 在网页搜索提供商列表中选择 **Google Gemini Grounding**；
-   - 直接填入 **API 密钥**，以及可选的 **Base URL**（反代网关地址）和 **首选模型**（如 `gemini-4-hydrogen`、`gemini-3.8-flash`），点击保存即可；
+   - 直接填入 **API 密钥**，以及可选的 **Base URL**（反代网关地址）和 **首选模型**（如 `gemini-4-hydrogen`、`gemini-3.5-flash-lite`），点击保存即可；
    - 凭据与表单选项会自动持久化到 OpenCode 的 `opencode.db` 数据库中，下一次搜索立即生效，无需重启服务。
 2. **「设置 → OpenCode → 插件」**：
    - 可直接在插件管理面板中添加 `"opencode-gemini-grounding"` 并编辑完整 JSON 配置选项（如 `fallbackModels`、`thinkingLevel`、`authMode`、`headers`、`requestTimeoutMs`、`timeoutMs`、`cacheTtlMs`、`setDefaultWebsearch` 等）。
@@ -174,7 +174,7 @@ opencode plugin list
 | 参数名 | 类型 | 必填 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `query` | `string` | **是** | 待检索的问题或自然语言搜索词。 |
-| `model` | `string` | 否 | 动态指定本次搜索采用的 Gemini 模型 ID（如 `gemini-4-hydrogen`、`gemini-4-neon`、`gemini-3.8-flash`、`gemini-3.5-flash-lite`）。自动剥离 `google/` 前缀与 `#variant` 后缀。 |
+| `model` | `string` | 否 | 动态指定本次搜索采用的 Gemini 模型 ID（如 `gemini-4-hydrogen`、`gemini-4-neon`、`gemini-3.5-flash-lite`）。自动剥离 `google/` 前缀与 `#variant` 后缀。 |
 | `context` | `string` | 否 | 可选的额外约束条件、背景事实或引导指令。 |
 | `max_sources` | `number` | 否 | 最大返回来源网页链接数（1 ~ 20，默认值为 `8`）。 |
 
@@ -192,7 +192,7 @@ opencode plugin list
 
 > **容灾降级链机制**：
 > 若首选模型请求失败、触发频率限制或返回空响应 / `MAX_TOKENS` 截断 / 安全拦截，插件将按如下顺序自动降级重试：
-> `[请求模型] -> gemini-4-hydrogen -> gemini-4-neon -> gemini-3.8-flash -> gemini-3.5-flash-lite -> gemini-3-flash-preview -> gemini-2.5-flash`。
+> `[请求模型] -> gemini-4-hydrogen -> gemini-4-neon -> gemini-3.5-flash-lite -> gemini-3-flash-preview -> gemini-2.5-flash`。
 > 可通过 `options.fallbackModels`（传 `[]` 可禁用降级）或逗号分隔环境变量 `OPENCODE_GOOGLE_FALLBACK_MODELS` 自定义降级链。
 
 ### 2. 接口基础地址（Base URL）与请求头（Headers）

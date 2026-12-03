@@ -34,7 +34,7 @@ Unlike standard web search tools, it returns concise, fact-checked answers accom
 
 ## ✨ Features
 
-- **🚀 Native OpenCode V2 Architecture**: Built strictly on OpenCode V2's `id` + `setup(ctx)` lifecycle, integrating deeply with `ctx.integration`, `ctx.tool`, `ctx.websearch`, `ctx.provider`, `ctx.storage`, and `context.progress`.
+- **🚀 Native OpenCode V2 Architecture**: Built strictly on OpenCode V2's `id` + `setup(ctx)` lifecycle, integrating deeply with `ctx.integration`, `ctx.tool`, `ctx.websearch`, `ctx.model`, `ctx.provider`, `ctx.storage`, and `context.progress`.
 - **🖥️ OpenChamber Visual Configuration (`ctx.integration`)**: Registers **Google Gemini Grounding** directly in OpenChamber's **Settings → Web Search** panel with a full configuration form (API Key + optional Base URL + optional Preferred Model) plus automatic detection of environment variables.
 - **🌐 Dual-Entry Search Architecture (WebSearch + Custom Tool)**:
   - **System WebSearch Provider (`ctx.websearch`)**: Registers as an OpenCode V2 `websearch` provider and sets itself as default only when no provider/disabled preference is already selected;
@@ -46,8 +46,8 @@ Unlike standard web search tools, it returns concise, fact-checked answers accom
 - **🌊 SSE Streaming Keep-Alive (`:streamGenerateContent?alt=sse`)**: Enabled by default to cut silent TTFB by ~38.5% and prevent Cloudflare (524) or reverse-proxy idle socket timeouts on deep multi-hop Gemini 4 research, with automatic fallback compatibility for plain JSON responses (`streaming: false` supported).
 - **🔔 Live Progress Feedback (`context.progress`)**: Real-time status reporting in TUI and Web UI ("Searching Google...", "Receiving grounded answer...", "Found cached results", "Falling back to next model...").
 - **🗄️ OpenCode V2.2.6+ `opencode.db` & `{file:...}` Support**: Automatically reads active key/OAuth credentials and metadata from `~/.local/share/opencode/opencode.db` (`credential` table in safe read-only WAL-aware mode), project-level `opencode.json(c)` / `.opencode/opencode.json(c)`, legacy `auth.json`, `{env:VAR}`, and `{file:path/to/secret}` placeholders.
-- **⚡ Tiered Fallback Chain & Fast-Fallback Budget Protection**: Powered by **`gemini-4-hydrogen` → `gemini-4-neon` → `gemini-3.8-flash` → `gemini-3.5-flash-lite`** by default with a **180s** (3 min) per-model timeout, **360s** (6 min) total timeout, **60s** cap on fallback Flash/Lite models, and a **45s** reserved fast-fallback window so heavy flagship models can never starve high-speed Flash fallbacks. Deduplicates identical source URLs, ranks heavily cited sources first, aggregates full-chain failure diagnostics, and halts immediately on fatal auth errors.
-- **🧠 Native Thinking Preservation & Capability Clamping**: Preserves Gemini 4's native server-side thinking depth by default; optionally accepts `thinkingLevel` (`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`) with automatic per-model capability clamping across fallbacks (e.g. clamping `XHIGH` → `HIGH` on Flash models). Strips provider prefixes (`google/`) and `#variant` suffixes (`google/gemini-4-hydrogen#xhigh` → `gemini-4-hydrogen`).
+- **⚡ Tiered Fallback Chain & Fast-Fallback Budget Protection**: Powered by **`gemini-4-hydrogen` → `gemini-4-neon` → `gemini-3.5-flash-lite` → `gemini-3-flash-preview` → `gemini-2.5-flash`** by default with a **180s** (3 min) per-model timeout, **360s** (6 min) total timeout, **60s** cap on fallback Flash/Lite models, and a **45s** reserved fast-fallback window so heavy flagship models can never starve high-speed Flash fallbacks. Deduplicates identical source URLs, ranks heavily cited sources first, aggregates full-chain failure diagnostics, and halts immediately on fatal auth errors.
+- **🧠 Native Thinking Preservation, Capability Clamping & OpenCode 2.4.4+ Variant Compatibility**: Preserves Gemini 4's native server-side thinking depth by default; optionally accepts `thinkingLevel` (`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`) with automatic per-model capability clamping across fallbacks (e.g. clamping `XHIGH` → `HIGH` on Flash models). Strips provider prefixes (`google/`) and `#variant` suffixes (`google/gemini-4-hydrogen#xhigh` → `gemini-4-hydrogen`). Automatically registers an idempotent `ctx.model.transform` hook so when `providers.google.package` is explicitly set to `"@opencode/ai/providers/google"` on OpenCode 2.4.4+, Interactions-style top-level `thinkingLevel` variants on standard chat models are transparently converted to `thinkingConfig: { includeThoughts: true, thinkingLevel }`.
 - **🔐 Smart Official vs. Reverse-Proxy Auth Routing**: Automatically sends `x-goog-api-key` only on official `*.googleapis.com` endpoints (preventing dual-header conflicts), `Authorization: Bearer` only for OAuth credentials, and dual headers on custom third-party gateways (OneAPI/NewAPI), with explicit `authMode` and custom `headers` support.
 
 ---
@@ -62,7 +62,7 @@ The plugin provides two parallel search pathways to satisfy both transparent dai
             ┌───────────────┴───────────────┐
             ▼                               ▼
      [Normal Chat]                   [Specialized Prompt]
-  "What's the weather?"          "Search with gemini-3.8-flash"
+  "What's the weather?"          "Search with gemini-3.5-flash-lite"
   "Review of RX 9070 XT"         "Batch query 3 items in Code Mode"
             │                               │
             ▼                               ▼
@@ -114,8 +114,8 @@ No cloning or manual symlinks needed. Add the plugin directly to the `plugins` a
         "fallbackModels": [                     // Optional custom fallback chain
           "gemini-4-hydrogen",
           "gemini-4-neon",
-          "gemini-3.8-flash",
-          "gemini-3.5-flash-lite"
+          "gemini-3.5-flash-lite",
+          "gemini-3-flash-preview"
         ],
         "cacheTtlMs": 600000,                   // Storage cache TTL in ms (default 10m; 0 disables)
         "requestTimeoutMs": 180000,             // Per-model timeout (default 180s / 3m; fallback Flash capped at 60s)
@@ -137,7 +137,7 @@ If you use **OpenChamber**, you can configure the plugin completely through the 
 
 1. **Settings → Web Search → Google Gemini Grounding**:
    - Select **Google Gemini Grounding** in the Web Search provider list;
-   - Enter your **API Key**, optional **Base URL** (for reverse proxies / gateways), and optional **Preferred Model** (e.g. `gemini-4-hydrogen` or `gemini-3.8-flash`), then click **Save**;
+   - Enter your **API Key**, optional **Base URL** (for reverse proxies / gateways), and optional **Preferred Model** (e.g. `gemini-4-hydrogen` or `gemini-3.5-flash-lite`), then click **Save**;
    - Credentials and metadata are saved directly to OpenCode's `opencode.db` integration store and take effect immediately on the next search.
 2. **Settings → OpenCode → Plugins**:
    - Add `"opencode-gemini-grounding"` or edit its full plugin `options` JSON (such as `fallbackModels`, `thinkingLevel`, `authMode`, `headers`, `requestTimeoutMs`, `timeoutMs`, `cacheTtlMs`, `setDefaultWebsearch`).
@@ -174,7 +174,7 @@ When invoking via custom tools (`google_grounding` or `websearch_cited`), the fo
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `query` | `string` | **Yes** | The question or natural language search query. |
-| `model` | `string` | No | Optional Gemini model ID (e.g. `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`). Provider prefixes and `#variant` suffixes are stripped automatically. |
+| `model` | `string` | No | Optional Gemini model ID (e.g. `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.5-flash-lite`). Provider prefixes and `#variant` suffixes are stripped automatically. |
 | `context` | `string` | No | Optional extra background, constraints, or guidelines for the search. |
 | `max_sources` | `number` | No | Maximum number of grounded source links to return (1-20, default: `8`). |
 
@@ -192,7 +192,7 @@ When invoking via custom tools (`google_grounding` or `websearch_cited`), the fo
 
 > **Automatic Fallback Chain**:
 > If a model fails, hits rate limits, or returns empty/`MAX_TOKENS`/blocked output, the plugin tries the next candidate automatically:
-> `[Requested Model] -> gemini-4-hydrogen -> gemini-4-neon -> gemini-3.8-flash -> gemini-3.5-flash-lite -> gemini-3-flash-preview -> gemini-2.5-flash`.
+> `[Requested Model] -> gemini-4-hydrogen -> gemini-4-neon -> gemini-3.5-flash-lite -> gemini-3-flash-preview -> gemini-2.5-flash`.
 > You can override the default list via `options.fallbackModels` (pass `[]` to disable fallbacks) or the comma-separated `OPENCODE_GOOGLE_FALLBACK_MODELS` environment variable.
 
 ### 2. Base URL & Headers

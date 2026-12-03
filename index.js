@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url);
 
 const DEFAULT_MODEL = "gemini-4-hydrogen";
 const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+const GOOGLE_STANDARD_PROVIDER_PACKAGE = "@opencode/ai/providers/google";
 
 // Per-model request timeout (180s / 3m), overall fallback chain timeout (360s / 6m),
 // fast fallback model timeout cap (60s), reserved fast-fallback budget (45s), and cache TTL (10m)
@@ -24,7 +25,6 @@ const MAX_SNIPPET_LENGTH = 280;
 const DEFAULT_FALLBACK_MODELS = [
   "gemini-4-hydrogen",
   "gemini-4-neon",
-  "gemini-3.8-flash",
   "gemini-3.5-flash-lite",
   "gemini-3-flash-preview",
   "gemini-2.5-flash",
@@ -290,6 +290,82 @@ export function resolveModelThinkingLevel(thinkingLevel, modelId) {
 }
 
 /**
+ * Converts OpenCode 2.4.4+ Google Interactions-style model variants (`{ thinkingLevel, thinkingSummaries }`)
+ * into standard `@opencode/ai/providers/google` generateContent variants (`{ thinkingConfig: { includeThoughts: true, thinkingLevel } }`).
+ * Completely idempotent: variants that already define `thinkingConfig` are preserved untouched.
+ */
+export function normalizeGoogleGenerateContentVariants(variants) {
+  if (!Array.isArray(variants) || variants.length === 0) {
+    return { changed: false, variants };
+  }
+
+  let changed = false;
+  const nextVariants = variants.map((variant) => {
+    const settings = variant?.settings;
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+      return variant;
+    }
+    if (settings.thinkingConfig !== undefined) {
+      return variant;
+    }
+    if (typeof settings.thinkingLevel !== "string" || !settings.thinkingLevel.trim()) {
+      return variant;
+    }
+
+    changed = true;
+    const { thinkingLevel, thinkingSummaries: _thinkingSummaries, ...restSettings } = settings;
+    return {
+      ...variant,
+      settings: {
+        ...restSettings,
+        thinkingConfig: {
+          includeThoughts: true,
+          thinkingLevel,
+        },
+      },
+    };
+  });
+
+  return { changed, variants: changed ? nextVariants : variants };
+}
+
+/**
+ * Idempotent OpenCode 2.4.4+ `ctx.model.transform` helper:
+ * When the `google` provider explicitly uses `@opencode/ai/providers/google` (standard generateContent),
+ * normalizes top-level `thinkingLevel` variants on standard chat models to `thinkingConfig` while
+ * skipping non-chat models that override `model.package` (images, videos, embeddings, decisions, etc.).
+ */
+export function applyGoogleThinkingVariantCompat(editor) {
+  if (!editor || typeof editor.list !== "function" || typeof editor.update !== "function") {
+    return;
+  }
+
+  const googleRecord = editor.provider?.get?.("google");
+  const providerPkg = googleRecord?.provider?.package ?? googleRecord?.package;
+  if (providerPkg !== GOOGLE_STANDARD_PROVIDER_PACKAGE) {
+    return;
+  }
+
+  const googleModels = editor.list("google") || [];
+  for (const model of googleModels) {
+    if (!model || typeof model.id !== "string") continue;
+    if (model.package && model.package !== GOOGLE_STANDARD_PROVIDER_PACKAGE) {
+      continue;
+    }
+
+    const preview = normalizeGoogleGenerateContentVariants(model.variants);
+    if (!preview.changed) continue;
+
+    editor.update(model.providerID || "google", model.id, (draft) => {
+      const normalized = normalizeGoogleGenerateContentVariants(draft.variants);
+      if (normalized.changed) {
+        draft.variants = normalized.variants;
+      }
+    });
+  }
+}
+
+/**
  * Computes per-attempt timeout while capping fallback Flash/Lite models and reserving budget
  * so heavyweight flagship models cannot starve downstream fast fallback models.
  */
@@ -323,7 +399,7 @@ export function computeAttemptTimeoutMs({
     // Reserve up to 45s (scaled down proportionally if total timeoutMs is small) for trailing fast models
     reserveMs = Math.min(RESERVED_FAST_FALLBACK_BUDGET_MS, Math.floor(config.timeoutMs * 0.2));
   } else {
-    // When multiple fast models remain (e.g. 3.8-flash -> 3.5-flash-lite), reserve a slice for the next fast model
+    // When multiple fast models remain (e.g. 3.5-flash-lite -> 3-flash-preview), reserve a slice for the next fast model
     reserveMs = Math.min(15000, Math.floor(remainingTotalMs * 0.35));
   }
 
@@ -2472,7 +2548,7 @@ export default {
                 type: "string",
                 title: "Preferred Model (Optional)",
                 description:
-                  "Default Gemini model for Google Search grounding (e.g. gemini-4-hydrogen, gemini-4-neon, gemini-3.8-flash).",
+                  "Default Gemini model for Google Search grounding (e.g. gemini-4-hydrogen, gemini-4-neon, gemini-3.5-flash-lite).",
                 placeholder: DEFAULT_MODEL,
                 required: false,
               },
@@ -2527,7 +2603,7 @@ export default {
               model: {
                 type: "string",
                 description:
-                  "Optional Gemini model ID for grounding (e.g. 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'). Defaults to configured model with automatic fallback.",
+                  "Optional Gemini model ID for grounding (e.g. 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.5-flash-lite'). Defaults to configured model with automatic fallback.",
               },
               max_sources: {
                 type: "number",
@@ -2647,6 +2723,15 @@ export default {
             }
           }
         }
+      });
+    }
+
+    // 4. Model domain compatibility transform for OpenCode 2.4.4+ standard Google provider
+    // Converts Interactions-style top-level thinkingLevel variants to thinkingConfig when
+    // providers.google.package === "@opencode/ai/providers/google".
+    if (typeof ctx?.model?.transform === "function") {
+      await ctx.model.transform((editor) => {
+        applyGoogleThinkingVariantCompat(editor);
       });
     }
   },

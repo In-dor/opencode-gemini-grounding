@@ -14,6 +14,8 @@ import {
   makeCacheKey,
   isFastFallbackModel,
   resolveModelThinkingLevel,
+  normalizeGoogleGenerateContentVariants,
+  applyGoogleThinkingVariantCompat,
   computeAttemptTimeoutMs,
   pruneStorageCache,
   extractSnippetForSource,
@@ -378,7 +380,7 @@ test("plugin setup registers only google_grounding by default and websearch_cite
 });
 
 test(
-  "resolveConfig v1.6.0 defaults, OPENCODE_GOOGLE_FALLBACK_MODELS, GOOGLE_GENERATIVE_AI_API_KEY, and project configs",
+  "resolveConfig v1.6.1 defaults, OPENCODE_GOOGLE_FALLBACK_MODELS, GOOGLE_GENERATIVE_AI_API_KEY, and project configs",
   withIsolatedEnv(async (_t, { tmpRoot }) => {
     const defaults = resolveConfig({}, { directory: tmpRoot });
     assert.equal(defaults.model, "gemini-4-hydrogen");
@@ -389,14 +391,13 @@ test(
     assert.deepEqual(defaults.fallbackModels, [
       "gemini-4-hydrogen",
       "gemini-4-neon",
-      "gemini-3.8-flash",
       "gemini-3.5-flash-lite",
       "gemini-3-flash-preview",
       "gemini-2.5-flash",
     ]);
 
     process.env.GOOGLE_GENERATIVE_AI_API_KEY = "gai-env-key";
-    process.env.OPENCODE_GOOGLE_FALLBACK_MODELS = "gemini-4-hydrogen, gemini-3.8-flash";
+    process.env.OPENCODE_GOOGLE_FALLBACK_MODELS = "gemini-4-hydrogen, gemini-3.5-flash-lite";
     process.env.OPENCODE_GOOGLE_THINKING_LEVEL = "medium";
 
     const projDir = path.join(tmpRoot, "project");
@@ -418,7 +419,7 @@ test(
     const resolved = resolveConfig({}, { directory: projDir });
     assert.equal(resolved.apiKey, "gai-env-key");
     assert.equal(resolved.baseURL, "https://proj-proxy.example.com/v1beta");
-    assert.deepEqual(resolved.fallbackModels, ["gemini-4-hydrogen", "gemini-3.8-flash"]);
+    assert.deepEqual(resolved.fallbackModels, ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]);
     assert.equal(resolved.thinkingLevel, "MEDIUM");
     assert.deepEqual(resolved.headers, { "X-Project": "yes" });
   })
@@ -1150,7 +1151,6 @@ test(
     const chain = [
       "gemini-4-hydrogen",
       "gemini-4-neon",
-      "gemini-3.8-flash",
       "gemini-3.5-flash-lite",
       "gemini-3-flash-preview",
       "gemini-2.5-flash",
@@ -1159,8 +1159,8 @@ test(
 
     assert.equal(isFastFallbackModel("gemini-4-hydrogen"), false);
     assert.equal(isFastFallbackModel("gemini-4-neon"), false);
-    assert.equal(isFastFallbackModel("gemini-3.8-flash"), true);
     assert.equal(isFastFallbackModel("gemini-3.5-flash-lite"), true);
+    assert.equal(isFastFallbackModel("gemini-3-flash-preview"), true);
 
     // 1. Hydrogen at t=0: gets full 180s (360s - 45s = 315s >= 180s)
     const t0 = computeAttemptTimeoutMs({
@@ -1202,7 +1202,7 @@ test(
     });
     assert.equal(t2Normal, 60000);
 
-    // 4. End-to-end runtime proof: both Hydrogen & Neon hang forever, yet 3.8-flash still gets budget and rescues!
+    // 4. End-to-end runtime proof: both Hydrogen & Neon hang forever, yet 3.5-flash-lite still gets budget and rescues!
     const originalFetch = globalThis.fetch;
     const attemptedModels = [];
     globalThis.fetch = async (url, init) => {
@@ -1230,16 +1230,16 @@ test(
           options: {
             apiKey: "k",
             model: "gemini-4-hydrogen",
-            fallbackModels: ["gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+            fallbackModels: ["gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
             requestTimeoutMs: 140,
             timeoutMs: 260,
             cacheTtlMs: 0,
           },
         }
       );
-      assert.equal(rescued.model, "gemini-3.8-flash");
+      assert.equal(rescued.model, "gemini-3.5-flash-lite");
       assert.ok(rescued.content.includes("Rescued by fast Flash!"));
-      assert.deepEqual(attemptedModels, ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash"]);
+      assert.deepEqual(attemptedModels, ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite"]);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1615,12 +1615,232 @@ test(
     try {
       const safetyRes = await runGoogleGrounding(
         { query: "safety fallback test" },
-        { options: { apiKey: "k", model: "gemini-4-hydrogen", fallbackModels: ["gemini-3.8-flash"], cacheTtlMs: 0 } }
+        { options: { apiKey: "k", model: "gemini-4-hydrogen", fallbackModels: ["gemini-3.5-flash-lite"], cacheTtlMs: 0 } }
       );
-      assert.equal(safetyRes.model, "gemini-3.8-flash");
+      assert.equal(safetyRes.model, "gemini-3.5-flash-lite");
       assert.ok(safetyRes.content.includes("Clean fallback answer."));
     } finally {
       globalThis.fetch = originalFetch;
     }
   })
 );
+
+function createMockModelEditor({ providerPackage, models }) {
+  const store = new Map(models.map((m) => [m.id, structuredClone(m)]));
+  const updatedIds = [];
+
+  const editor = {
+    provider: {
+      get: (providerID) => {
+        if (providerID !== "google" || providerPackage === null) return undefined;
+        return {
+          provider: {
+            id: "google",
+            package: providerPackage,
+          },
+          models: new Map(store),
+        };
+      },
+    },
+    list: (providerID) => {
+      if (providerID && providerID !== "google") return [];
+      return Array.from(store.values());
+    },
+    get: (providerID, modelID) => (providerID === "google" ? store.get(modelID) : undefined),
+    update: (providerID, modelID, fn) => {
+      if (providerID !== "google") return;
+      const current = store.get(modelID);
+      if (!current) return;
+      const draft = structuredClone(current);
+      fn(draft);
+      store.set(modelID, draft);
+      updatedIds.push(modelID);
+    },
+  };
+
+  return { editor, store, updatedIds };
+}
+
+test("ctx.model.transform converts OpenCode 2.4.4 Interactions variants when google package is @opencode/ai/providers/google", async () => {
+  const { editor, store, updatedIds } = createMockModelEditor({
+    providerPackage: "@opencode/ai/providers/google",
+    models: [
+      {
+        id: "gemini-4-neon",
+        providerID: "google",
+        variants: [
+          { id: "low", settings: { thinkingLevel: "low", thinkingSummaries: "auto" } },
+          { id: "medium", settings: { thinkingLevel: "medium", thinkingSummaries: "auto" } },
+          { id: "high", settings: { thinkingLevel: "high", thinkingSummaries: "auto", temperature: 0.7 } },
+          { id: "xhigh", settings: { thinkingLevel: "xhigh", thinkingSummaries: "auto" } },
+        ],
+      },
+      {
+        id: "gemini-3.5-flash-lite",
+        providerID: "google",
+        variants: [
+          { id: "minimal", settings: { thinkingLevel: "minimal", thinkingSummaries: "auto" } },
+          { id: "low", settings: { thinkingLevel: "low", thinkingSummaries: "auto" } },
+          { id: "medium", settings: { thinkingLevel: "medium", thinkingSummaries: "auto" } },
+          { id: "high", settings: { thinkingLevel: "high", thinkingSummaries: "auto" } },
+        ],
+      },
+      {
+        id: "gemma-4-31b-it",
+        providerID: "google",
+        variants: [
+          { id: "none", settings: { thinkingLevel: "minimal" } },
+          { id: "thinking", settings: { thinkingLevel: "high", thinkingSummaries: "auto" } },
+        ],
+      },
+    ],
+  });
+
+  await plugin.setup({
+    options: {},
+    model: {
+      transform: async (fn) => {
+        fn(editor);
+      },
+    },
+  });
+
+  assert.deepEqual(updatedIds, ["gemini-4-neon", "gemini-3.5-flash-lite", "gemma-4-31b-it"]);
+
+  assert.deepEqual(store.get("gemini-4-neon").variants, [
+    { id: "low", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } } },
+    { id: "medium", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "medium" } } },
+    { id: "high", settings: { temperature: 0.7, thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } } },
+    { id: "xhigh", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "xhigh" } } },
+  ]);
+
+  assert.deepEqual(store.get("gemini-3.5-flash-lite").variants, [
+    { id: "minimal", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "minimal" } } },
+    { id: "low", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } } },
+    { id: "medium", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "medium" } } },
+    { id: "high", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } } },
+  ]);
+
+  assert.deepEqual(store.get("gemma-4-31b-it").variants, [
+    { id: "none", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "minimal" } } },
+    { id: "thinking", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } } },
+  ]);
+});
+
+test("ctx.model.transform skips existing thinkingConfig (2.4.3 / already converted) and non-chat model.package overrides", async () => {
+  const existing243Variants = [
+    { id: "low", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } } },
+    { id: "xhigh", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "xhigh" } } },
+  ];
+  const budgetVariants = [
+    { id: "none", settings: { thinkingConfig: { includeThoughts: false, thinkingBudget: 0 } } },
+    { id: "max", settings: { thinkingConfig: { includeThoughts: true, thinkingBudget: 24576 } } },
+  ];
+  const imageVariants = [
+    { id: "minimal", settings: { thinkingLevel: "minimal", thinkingSummaries: "auto" } },
+    { id: "high", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } } },
+  ];
+
+  const { editor, store, updatedIds } = createMockModelEditor({
+    providerPackage: "@opencode/ai/providers/google",
+    models: [
+      { id: "gemini-4-neon-243", providerID: "google", variants: existing243Variants },
+      {
+        id: "gemini-2.5-flash-lite",
+        providerID: "google",
+        package: "@opencode/ai/providers/google",
+        variants: budgetVariants,
+      },
+      {
+        id: "gemini-nano-banana-2.1",
+        providerID: "google",
+        package: "@opencode/ai/providers/google/images",
+        variants: imageVariants,
+      },
+      {
+        id: "gemini-omni-1.2-flash",
+        providerID: "google",
+        package: "@opencode/ai/providers/google/videos",
+        variants: [{ id: "high", settings: { thinkingLevel: "high" } }],
+      },
+      {
+        id: "gemini-embedding-2",
+        providerID: "google",
+        package: "@opencode/ai/providers/google/embeddings",
+        variants: [{ id: "low", settings: { thinkingLevel: "low" } }],
+      },
+      {
+        id: "gemini-decision-1",
+        providerID: "google",
+        package: "@opencode/ai/providers/google/decisions",
+        variants: [{ id: "low", settings: { thinkingLevel: "low" } }],
+      },
+    ],
+  });
+
+  applyGoogleThinkingVariantCompat(editor);
+
+  assert.deepEqual(updatedIds, []);
+  assert.deepEqual(store.get("gemini-4-neon-243").variants, existing243Variants);
+  assert.deepEqual(store.get("gemini-2.5-flash-lite").variants, budgetVariants);
+  assert.deepEqual(store.get("gemini-nano-banana-2.1").variants, imageVariants);
+  assert.deepEqual(store.get("gemini-omni-1.2-flash").variants, [{ id: "high", settings: { thinkingLevel: "high" } }]);
+  assert.deepEqual(store.get("gemini-embedding-2").variants, [{ id: "low", settings: { thinkingLevel: "low" } }]);
+  assert.deepEqual(store.get("gemini-decision-1").variants, [{ id: "low", settings: { thinkingLevel: "low" } }]);
+});
+
+test("ctx.model.transform skips when google provider package is not @opencode/ai/providers/google and is idempotent on repeat calls", async () => {
+  const originalVariants = [
+    { id: "low", settings: { thinkingLevel: "low", thinkingSummaries: "auto" } },
+    { id: "xhigh", settings: { thinkingLevel: "xhigh", thinkingSummaries: "auto" } },
+  ];
+
+  // 1. Default Interactions package -> skipped
+  const interactionsMock = createMockModelEditor({
+    providerPackage: "@opencode/ai/providers/google/interactions",
+    models: [{ id: "gemini-4-neon", providerID: "google", variants: originalVariants }],
+  });
+  applyGoogleThinkingVariantCompat(interactionsMock.editor);
+  assert.deepEqual(interactionsMock.updatedIds, []);
+  assert.deepEqual(interactionsMock.store.get("gemini-4-neon").variants, originalVariants);
+
+  // 2. Unset package -> skipped
+  const unsetPkgMock = createMockModelEditor({
+    providerPackage: undefined,
+    models: [{ id: "gemini-4-neon", providerID: "google", variants: originalVariants }],
+  });
+  applyGoogleThinkingVariantCompat(unsetPkgMock.editor);
+  assert.deepEqual(unsetPkgMock.updatedIds, []);
+  assert.deepEqual(unsetPkgMock.store.get("gemini-4-neon").variants, originalVariants);
+
+  // 3. Repeated calls are 100% idempotent (second call makes zero updates)
+  const idempotentMock = createMockModelEditor({
+    providerPackage: "@opencode/ai/providers/google",
+    models: [{ id: "gemini-4-neon", providerID: "google", variants: originalVariants }],
+  });
+  let registeredTransform = null;
+  await plugin.setup({
+    options: {},
+    model: {
+      transform: async (fn) => {
+        registeredTransform = fn;
+        fn(idempotentMock.editor);
+      },
+    },
+  });
+  assert.deepEqual(idempotentMock.updatedIds, ["gemini-4-neon"]);
+  const afterFirst = structuredClone(idempotentMock.store.get("gemini-4-neon").variants);
+
+  // Second invocation of the exact same transform
+  registeredTransform(idempotentMock.editor);
+  assert.deepEqual(idempotentMock.updatedIds, ["gemini-4-neon"]);
+  assert.deepEqual(idempotentMock.store.get("gemini-4-neon").variants, afterFirst);
+
+  // Also verify helper returns unchanged reference when already normalized
+  const normalizedAgain = normalizeGoogleGenerateContentVariants(afterFirst);
+  assert.equal(normalizedAgain.changed, false);
+  assert.equal(normalizedAgain.variants, afterFirst);
+
+  // 4. Backward compatibility when host ctx.model is missing or lacks transform()
+  await assert.doesNotReject(() => plugin.setup({ options: {}, model: {} }));
+});
